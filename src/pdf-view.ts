@@ -1,7 +1,8 @@
-import { FileView, TFile, WorkspaceLeaf } from "obsidian";
+import { FileView, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from "pdfjs-dist";
 import { AnnotationEditorType } from "pdfjs-dist";
 import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
+import { DocumentSaver } from "./autosave";
 import type MinimalPdfPlugin from "./main";
 import { TextStyleControls } from "./text-style";
 
@@ -13,6 +14,14 @@ interface Location {
   top: number | null;
   left: number | null;
   scale: string;
+}
+
+/** The parts of pdf.js's AnnotationEditorUIManager we use. */
+interface EditorUIManager {
+  addCommands(params: unknown): void;
+  undo(): void;
+  redo(): void;
+  commitOrRemove(): void;
 }
 
 const ANNOTATION_ID_PREFIX = "pdfjs_internal_id_";
@@ -47,6 +56,8 @@ export class MinimalPdfView extends FileView {
   private addTextButton!: HTMLElement;
   private textStyle!: TextStyleControls;
   private editorMode: number = AnnotationEditorType.NONE;
+  private uiManager: EditorUIManager | null = null;
+  private saver: DocumentSaver | null = null;
 
   constructor(leaf: WorkspaceLeaf, private plugin: MinimalPdfPlugin) {
     super(leaf);
@@ -104,6 +115,17 @@ export class MinimalPdfView extends FileView {
       this.addTextButton.toggleClass("is-active", mode === AnnotationEditorType.FREETEXT);
       this.textStyle.setVisible(mode === AnnotationEditorType.FREETEXT);
     });
+    // Every edit, undo and redo goes through these, so they mark the document as changed.
+    this.eventBus.on("annotationeditoruimanager", ({ uiManager }: { uiManager: EditorUIManager }) => {
+      this.uiManager = uiManager;
+      for (const method of ["addCommands", "undo", "redo"] as const) {
+        const original = uiManager[method].bind(uiManager) as (params?: unknown) => void;
+        uiManager[method] = (params?: unknown) => {
+          original(params);
+          this.saver?.markDirty();
+        };
+      }
+    });
     this.eventBus.on("annotationlayerrendered", ({ source }: { source: { div: HTMLElement } }) => {
       hideFreeTextPopups(source.div);
     });
@@ -146,12 +168,14 @@ export class MinimalPdfView extends FileView {
 
     this.registerEvent(
       this.app.vault.on("modify", (file) => {
-        if (file === this.file) void this.reload();
+        if (file === this.file && !this.saver?.isOwnWrite(this.file)) void this.reload();
       }),
     );
+    this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.add(() => this.saveNow())));
   }
 
   async onClose(): Promise<void> {
+    await this.saveNow();
     await this.closeDocument();
     this.viewer?.cleanup();
   }
@@ -167,6 +191,7 @@ export class MinimalPdfView extends FileView {
   }
 
   async onUnloadFile(_file: TFile): Promise<void> {
+    await this.saveNow();
     await this.closeDocument();
   }
 
@@ -195,8 +220,19 @@ export class MinimalPdfView extends FileView {
     this.setTextMode(!this.isTextMode());
   }
 
+  /** Commits the text box being typed in and writes all edits to the file. */
+  async saveNow(): Promise<void> {
+    if (!this.saver) return;
+    this.uiManager?.commitOrRemove();
+    await this.saver.flush();
+  }
+
+  /** Reloads after an outside change to the file, which wins over unsaved edits. */
   private async reload(): Promise<void> {
     if (!this.file || !this.pdfDocument) return;
+    if (this.saver?.hasUnsavedEdits) {
+      new Notice(`${this.file.name} changed on disk; unsaved annotation edits were dropped.`);
+    }
     this.pendingLocation = this.location;
     await this.openDocument(this.file);
   }
@@ -220,6 +256,7 @@ export class MinimalPdfView extends FileView {
       this.viewer.setDocument(doc);
       this.linkService.setDocument(doc);
       this.pdfDocument = doc;
+      this.saver = new DocumentSaver(this.app.vault, file, doc);
     } catch (err) {
       if (this.loadingTask !== task) return;
       console.error(`[minimal-pdf] failed to open ${file.path}`, err);
@@ -231,6 +268,9 @@ export class MinimalPdfView extends FileView {
     const task = this.loadingTask;
     this.loadingTask = null;
     this.pdfDocument = null;
+    this.saver?.dispose();
+    this.saver = null;
+    this.uiManager = null;
     this.location = null;
     this.editorMode = AnnotationEditorType.NONE;
     this.addTextButton.removeClass("is-active");

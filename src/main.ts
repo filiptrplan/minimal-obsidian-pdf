@@ -36,13 +36,17 @@ export default class MinimalPdfPlugin extends Plugin {
   }
 
   onunload(): void {
+    // Saves need the worker, so stop it only once they finish; onunload can't wait for them.
+    const saves = this.app.workspace
+      .getLeavesOfType(VIEW_TYPE_MINIMAL_PDF)
+      .map((leaf) => (leaf.view instanceof MinimalPdfView ? leaf.view.saveNow() : Promise.resolve()));
+    void Promise.allSettled(saves).then(stopPdfWorker);
     const registry = this.app.viewRegistry;
     registry.unregisterExtensions(PDF_EXTENSIONS);
     if (this.previousPdfViewType) {
       registry.registerExtensions(PDF_EXTENSIONS, this.previousPdfViewType);
       this.swapLeaves(VIEW_TYPE_MINIMAL_PDF, this.previousPdfViewType);
     }
-    stopPdfWorker();
   }
 
   /** app:// URL of a file or folder in <plugin dir>/pdfjs. */
