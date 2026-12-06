@@ -14,6 +14,17 @@ export default class MinimalPdfPlugin extends Plugin {
     this.binaryDataFactory = makeBinaryDataFactory(this.app, this.manifest.dir!);
     this.registerView(VIEW_TYPE_MINIMAL_PDF, (leaf) => new MinimalPdfView(leaf, this));
 
+    this.addCommand({
+      id: "toggle-text-mode",
+      name: "Toggle adding text boxes",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(MinimalPdfView);
+        if (!view) return false;
+        if (!checking) view.toggleTextMode();
+        return true;
+      },
+    });
+
     // registerExtensions() throws if .pdf is taken, so use the registry directly.
     const registry = this.app.viewRegistry;
     this.previousPdfViewType = registry.typeByExtension["pdf"];

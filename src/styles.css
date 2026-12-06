@@ -8,6 +8,7 @@
 
 .minimal-pdf-container {
   background: var(--background-secondary);
+  outline: none;
 }
 
 .minimal-pdf-error {
@@ -17,4 +18,36 @@
 
 .annotationLayer .minimal-pdf-hidden-popup {
   display: none !important;
+}
+
+.minimal-pdf-color-button {
+  position: relative;
+}
+
+/* Bar under the palette icon showing the current color. */
+.minimal-pdf-color-button::after {
+  content: "";
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: 1px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--minimal-pdf-swatch);
+}
+
+.minimal-pdf-size-button {
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-pdf-swatch {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: var(--size-4-2);
+  border-radius: 50%;
+  vertical-align: -0.05em;
+  background: var(--minimal-pdf-swatch);
+  box-shadow: 0 0 0 1px var(--background-modifier-border);
 }

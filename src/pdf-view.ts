@@ -3,6 +3,7 @@ import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 
 import { AnnotationEditorType } from "pdfjs-dist";
 import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import type MinimalPdfPlugin from "./main";
+import { TextStyleControls } from "./text-style";
 
 export const VIEW_TYPE_MINIMAL_PDF = "minimal-pdf";
 
@@ -43,6 +44,9 @@ export class MinimalPdfView extends FileView {
   private pdfDocument: PDFDocumentProxy | null = null;
   private pendingLocation: Location | null = null;
   private location: Location | null = null;
+  private addTextButton!: HTMLElement;
+  private textStyle!: TextStyleControls;
+  private editorMode: number = AnnotationEditorType.NONE;
 
   constructor(leaf: WorkspaceLeaf, private plugin: MinimalPdfPlugin) {
     super(leaf);
@@ -62,7 +66,8 @@ export class MinimalPdfView extends FileView {
 
   async onOpen(): Promise<void> {
     this.contentEl.addClass("minimal-pdf-view");
-    this.scrollEl = this.contentEl.createDiv({ cls: "minimal-pdf-container" });
+    // Focusable, so clicks on the page focus it and its key handlers receive "t" and Escape.
+    this.scrollEl = this.contentEl.createDiv({ cls: "minimal-pdf-container", attr: { tabindex: "-1" } });
     // Inline, since PDFViewer requires it and styles.css may load after us.
     this.scrollEl.setCssStyles({ position: "absolute", inset: "0", overflow: "auto" });
     const viewerEl = this.scrollEl.createDiv({ cls: "pdfViewer" });
@@ -74,7 +79,7 @@ export class MinimalPdfView extends FileView {
       viewer: viewerEl,
       eventBus: this.eventBus,
       linkService: this.linkService,
-      annotationEditorMode: AnnotationEditorType.DISABLE,
+      annotationEditorMode: AnnotationEditorType.NONE,
       imageResourcesPath: this.plugin.assetUrl("images/"),
     });
     this.linkService.setViewer(this.viewer);
@@ -90,6 +95,15 @@ export class MinimalPdfView extends FileView {
         });
       }
     });
+    // Double-clicking an existing text box asks to edit it.
+    this.eventBus.on("switchannotationeditormode", (evt: { mode: number; editId?: string; mustEnterInEditMode?: boolean }) => {
+      this.viewer.annotationEditorMode = evt;
+    });
+    this.eventBus.on("annotationeditormodechanged", ({ mode }: { mode: number }) => {
+      this.editorMode = mode;
+      this.addTextButton.toggleClass("is-active", mode === AnnotationEditorType.FREETEXT);
+      this.textStyle.setVisible(mode === AnnotationEditorType.FREETEXT);
+    });
     this.eventBus.on("annotationlayerrendered", ({ source }: { source: { div: HTMLElement } }) => {
       hideFreeTextPopups(source.div);
     });
@@ -100,6 +114,22 @@ export class MinimalPdfView extends FileView {
         left: location.left,
         scale: this.viewer.currentScaleValue,
       };
+    });
+
+    this.addTextButton = this.addAction("type", "Add text", () => this.toggleTextMode());
+    this.textStyle = new TextStyleControls((icon, title, callback) => this.addAction(icon, title, callback), this.eventBus);
+
+    this.registerDomEvent(this.scrollEl, "keydown", (evt: KeyboardEvent) => {
+      if ((evt.target as HTMLElement).isContentEditable) return;
+      // A bare "t" toggles text mode. Not an Obsidian hotkey, which would swallow "t" everywhere.
+      if (evt.key === "t" && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+        evt.preventDefault();
+        this.toggleTextMode();
+      }
+      // Escape steps back: stop typing, then deselect (both done by pdf.js), then leave text mode.
+      if (evt.key === "Escape" && this.isTextMode() && !this.scrollEl.querySelector(".selectedEditor")) {
+        this.setTextMode(false);
+      }
     });
 
     // Ctrl/Cmd + wheel zooms around the cursor.
@@ -151,6 +181,20 @@ export class MinimalPdfView extends FileView {
     await super.setState(state, result);
   }
 
+  isTextMode(): boolean {
+    return !!this.pdfDocument && this.editorMode === AnnotationEditorType.FREETEXT;
+  }
+
+  /** In text mode, clicking a page adds a text box and existing boxes can be moved, edited and deleted. */
+  setTextMode(on: boolean): void {
+    if (!this.pdfDocument) return;
+    this.viewer.annotationEditorMode = { mode: on ? AnnotationEditorType.FREETEXT : AnnotationEditorType.NONE };
+  }
+
+  toggleTextMode(): void {
+    this.setTextMode(!this.isTextMode());
+  }
+
   private async reload(): Promise<void> {
     if (!this.file || !this.pdfDocument) return;
     this.pendingLocation = this.location;
@@ -188,6 +232,9 @@ export class MinimalPdfView extends FileView {
     this.loadingTask = null;
     this.pdfDocument = null;
     this.location = null;
+    this.editorMode = AnnotationEditorType.NONE;
+    this.addTextButton.removeClass("is-active");
+    this.textStyle.setVisible(false);
     if (!task) return;
     this.viewer.setDocument(null as unknown as PDFDocumentProxy);
     this.linkService.setDocument(null);
