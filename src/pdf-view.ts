@@ -14,6 +14,26 @@ interface Location {
   scale: string;
 }
 
+const ANNOTATION_ID_PREFIX = "pdfjs_internal_id_";
+
+/** Hides hover popups of FreeText boxes on a page, since they only repeat the box's text. */
+function hideFreeTextPopups(pageEl: HTMLElement): void {
+  const freeTextIds = new Set<string>();
+  for (const box of pageEl.querySelectorAll<HTMLElement>(".annotationLayer .freeTextAnnotation")) {
+    if (box.dataset.annotationId) freeTextIds.add(box.dataset.annotationId);
+    box.classList.remove("popupTriggerArea");
+  }
+  for (const popup of pageEl.querySelectorAll<HTMLElement>(".annotationLayer .popupAnnotation")) {
+    const ownerIds = (popup.getAttribute("aria-controls") ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map((id) => id.replace(ANNOTATION_ID_PREFIX, ""));
+    if (ownerIds.length > 0 && ownerIds.every((id) => freeTextIds.has(id))) {
+      popup.classList.add("minimal-pdf-hidden-popup");
+    }
+  }
+}
+
 export class MinimalPdfView extends FileView {
   private scrollEl!: HTMLDivElement;
   private eventBus!: EventBus;
@@ -70,7 +90,10 @@ export class MinimalPdfView extends FileView {
         });
       }
     });
-    this.eventBus.on("updateviewarea", ({ location }: { location: { pageNumber: number; top: number; left: number } }) => {
+    this.eventBus.on("annotationlayerrendered", ({ source }: { source: { div: HTMLElement } }) => {
+      hideFreeTextPopups(source.div);
+    });
+    this.eventBus.on("updateviewarea",({ location }: { location: { pageNumber: number; top: number; left: number } }) => {
       this.location = {
         page: location.pageNumber,
         top: location.top,

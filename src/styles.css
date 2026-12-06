@@ -14,3 +14,7 @@
   padding: var(--size-4-8);
   color: var(--text-error);
 }
+
+.annotationLayer .minimal-pdf-hidden-popup {
+  display: none !important;
+}
