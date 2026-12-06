@@ -126,6 +126,10 @@ export class MinimalPdfView extends FileView {
         };
       }
     });
+    // pdf.js labels each page "Page N" for screen readers, which Obsidian shows as a hover tooltip.
+    this.eventBus.on("pagerendered", ({ source }: { source: { div: HTMLElement } }) => {
+      source.div.removeAttribute("aria-label");
+    });
     this.eventBus.on("annotationlayerrendered", ({ source }: { source: { div: HTMLElement } }) => {
       hideFreeTextPopups(source.div);
     });
