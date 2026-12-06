@@ -1,10 +1,30 @@
 import { FileView, TFile, WorkspaceLeaf } from "obsidian";
+import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from "pdfjs-dist";
+import { AnnotationEditorType } from "pdfjs-dist";
+import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
+import type MinimalPdfPlugin from "./main";
 
 export const VIEW_TYPE_MINIMAL_PDF = "minimal-pdf";
 
-/** View for .pdf files (placeholder for now). */
+/** Scroll position: page, offset within it (PDF units) and zoom. */
+interface Location {
+  page: number;
+  top: number | null;
+  left: number | null;
+  scale: string;
+}
+
 export class MinimalPdfView extends FileView {
-  constructor(leaf: WorkspaceLeaf) {
+  private scrollEl!: HTMLDivElement;
+  private eventBus!: EventBus;
+  private linkService!: PDFLinkService;
+  private viewer!: PDFViewer;
+  private loadingTask: PDFDocumentLoadingTask | null = null;
+  private pdfDocument: PDFDocumentProxy | null = null;
+  private pendingLocation: Location | null = null;
+  private location: Location | null = null;
+
+  constructor(leaf: WorkspaceLeaf, private plugin: MinimalPdfPlugin) {
     super(leaf);
   }
 
@@ -20,16 +40,134 @@ export class MinimalPdfView extends FileView {
     return extension === "pdf";
   }
 
-  async onLoadFile(file: TFile): Promise<void> {
-    const bytes = await this.app.vault.readBinary(file);
-    this.contentEl.empty();
-    this.contentEl.createDiv({
-      cls: "minimal-pdf-placeholder",
-      text: `Minimal PDF: ${file.path} (${bytes.byteLength.toLocaleString()} bytes)`,
+  async onOpen(): Promise<void> {
+    this.contentEl.addClass("minimal-pdf-view");
+    this.scrollEl = this.contentEl.createDiv({ cls: "minimal-pdf-container" });
+    // Inline, since PDFViewer requires it and styles.css may load after us.
+    this.scrollEl.setCssStyles({ position: "absolute", inset: "0", overflow: "auto" });
+    const viewerEl = this.scrollEl.createDiv({ cls: "pdfViewer" });
+
+    this.eventBus = new EventBus();
+    this.linkService = new PDFLinkService({ eventBus: this.eventBus, externalLinkTarget: LinkTarget.BLANK });
+    this.viewer = new PDFViewer({
+      container: this.scrollEl,
+      viewer: viewerEl,
+      eventBus: this.eventBus,
+      linkService: this.linkService,
+      annotationEditorMode: AnnotationEditorType.DISABLE,
+      imageResourcesPath: this.plugin.assetUrl("images/"),
     });
+    this.linkService.setViewer(this.viewer);
+
+    this.eventBus.on("pagesinit", () => {
+      const loc = this.pendingLocation;
+      this.pendingLocation = null;
+      this.viewer.currentScaleValue = loc?.scale ?? "page-width";
+      if (loc) {
+        this.viewer.scrollPageIntoView({
+          pageNumber: loc.page,
+          destArray: [null, { name: "XYZ" }, loc.left, loc.top, null],
+        });
+      }
+    });
+    this.eventBus.on("updateviewarea", ({ location }: { location: { pageNumber: number; top: number; left: number } }) => {
+      this.location = {
+        page: location.pageNumber,
+        top: location.top,
+        left: location.left,
+        scale: this.viewer.currentScaleValue,
+      };
+    });
+
+    // Ctrl/Cmd + wheel zooms around the cursor.
+    this.registerDomEvent(
+      this.scrollEl,
+      "wheel",
+      (evt: WheelEvent) => {
+        if (!evt.ctrlKey && !evt.metaKey) return;
+        evt.preventDefault();
+        this.viewer.updateScale({ steps: -Math.sign(evt.deltaY), origin: [evt.clientX, evt.clientY] });
+      },
+      { passive: false },
+    );
+
+    this.registerEvent(
+      this.app.vault.on("modify", (file) => {
+        if (file === this.file) void this.reload();
+      }),
+    );
+  }
+
+  async onClose(): Promise<void> {
+    await this.closeDocument();
+    this.viewer?.cleanup();
+  }
+
+  onResize(): void {
+    // Re-apply fit modes like "page-width" for the new size.
+    const value = this.viewer?.currentScaleValue;
+    if (this.pdfDocument && value && isNaN(Number(value))) this.viewer.currentScaleValue = value;
+  }
+
+  async onLoadFile(file: TFile): Promise<void> {
+    await this.openDocument(file);
   }
 
   async onUnloadFile(_file: TFile): Promise<void> {
-    this.contentEl.empty();
+    await this.closeDocument();
+  }
+
+  getState(): Record<string, unknown> {
+    const state = super.getState();
+    if (this.pdfDocument && this.location) state.location = this.location;
+    return state;
+  }
+
+  async setState(state: Record<string, unknown>, result: Parameters<FileView["setState"]>[1]): Promise<void> {
+    if (state.location) this.pendingLocation = state.location as Location;
+    await super.setState(state, result);
+  }
+
+  private async reload(): Promise<void> {
+    if (!this.file || !this.pdfDocument) return;
+    this.pendingLocation = this.location;
+    await this.openDocument(this.file);
+  }
+
+  private async openDocument(file: TFile): Promise<void> {
+    await this.closeDocument();
+    this.scrollEl.querySelector(".minimal-pdf-error")?.remove();
+    const data = new Uint8Array(await this.app.vault.readBinary(file));
+    const task = getDocument({
+      data,
+      BinaryDataFactory: this.plugin.binaryDataFactory,
+      useWorkerFetch: false,
+      cMapUrl: "cmaps/",
+      standardFontDataUrl: "standard_fonts/",
+      wasmUrl: "wasm/",
+    });
+    this.loadingTask = task;
+    try {
+      const doc = await task.promise;
+      if (this.loadingTask !== task) return void task.destroy();
+      this.viewer.setDocument(doc);
+      this.linkService.setDocument(doc);
+      this.pdfDocument = doc;
+    } catch (err) {
+      if (this.loadingTask !== task) return;
+      console.error(`[minimal-pdf] failed to open ${file.path}`, err);
+      this.scrollEl.createDiv({ cls: "minimal-pdf-error", text: `Could not open ${file.name}: ${String(err)}` });
+    }
+  }
+
+  private async closeDocument(): Promise<void> {
+    const task = this.loadingTask;
+    this.loadingTask = null;
+    this.pdfDocument = null;
+    this.location = null;
+    if (!task) return;
+    this.viewer.setDocument(null as unknown as PDFDocumentProxy);
+    this.linkService.setDocument(null);
+    await task.destroy();
   }
 }

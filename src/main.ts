@@ -1,14 +1,18 @@
 import { Plugin, WorkspaceLeaf } from "obsidian";
 import { MinimalPdfView, VIEW_TYPE_MINIMAL_PDF } from "./pdf-view";
+import { makeBinaryDataFactory, startPdfWorker, stopPdfWorker } from "./pdfjs";
 
 const PDF_EXTENSIONS = ["pdf"];
 
 export default class MinimalPdfPlugin extends Plugin {
   /** Core viewer's view type, restored on unload. */
   private previousPdfViewType: string | undefined;
+  binaryDataFactory!: ReturnType<typeof makeBinaryDataFactory>;
 
   async onload(): Promise<void> {
-    this.registerView(VIEW_TYPE_MINIMAL_PDF, (leaf) => new MinimalPdfView(leaf));
+    startPdfWorker();
+    this.binaryDataFactory = makeBinaryDataFactory(this.app, this.manifest.dir!);
+    this.registerView(VIEW_TYPE_MINIMAL_PDF, (leaf) => new MinimalPdfView(leaf, this));
 
     // registerExtensions() throws if .pdf is taken, so use the registry directly.
     const registry = this.app.viewRegistry;
@@ -27,6 +31,13 @@ export default class MinimalPdfPlugin extends Plugin {
       registry.registerExtensions(PDF_EXTENSIONS, this.previousPdfViewType);
       this.swapLeaves(VIEW_TYPE_MINIMAL_PDF, this.previousPdfViewType);
     }
+    stopPdfWorker();
+  }
+
+  /** app:// URL of a file or folder in <plugin dir>/pdfjs. */
+  assetUrl(relative: string): string {
+    const url = this.app.vault.adapter.getResourcePath(`${this.manifest.dir}/pdfjs/${relative}`);
+    return url.split("?")[0] + (relative.endsWith("/") && !url.split("?")[0].endsWith("/") ? "/" : "");
   }
 
   private swapLeaves(from: string | undefined, to: string): void {

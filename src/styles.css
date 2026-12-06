@@ -1,0 +1,16 @@
+@import "pdfjs-dist/web/pdf_viewer.css";
+
+.minimal-pdf-view {
+  padding: 0 !important;
+  position: relative;
+  overflow: hidden;
+}
+
+.minimal-pdf-container {
+  background: var(--background-secondary);
+}
+
+.minimal-pdf-error {
+  padding: var(--size-4-8);
+  color: var(--text-error);
+}
