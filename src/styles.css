@@ -11,6 +11,11 @@
   outline: none;
 }
 
+/* pdf.js sizes the page's content box; Obsidian's global border-box would squeeze the canvas inside the border and blur it. */
+.minimal-pdf-view .pdfViewer .page {
+  box-sizing: content-box;
+}
+
 .minimal-pdf-error {
   padding: var(--size-4-8);
   color: var(--text-error);
