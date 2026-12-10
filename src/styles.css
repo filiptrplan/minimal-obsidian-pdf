@@ -21,6 +21,11 @@
   color: var(--text-error);
 }
 
+/* Hide hyperref's colored link boxes; pdf.js sets them inline from the PDF. */
+.annotationLayer .linkAnnotation {
+  border: none !important;
+}
+
 .annotationLayer .minimal-pdf-hidden-popup {
   display: none !important;
 }
