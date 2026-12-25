@@ -4,6 +4,7 @@ import { AnnotationEditorType } from "pdfjs-dist";
 import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import { DocumentSaver } from "./autosave";
 import type MinimalPdfPlugin from "./main";
+import { OutlinePanel } from "./outline";
 import { TextStyleControls } from "./text-style";
 
 export const VIEW_TYPE_MINIMAL_PDF = "minimal-pdf";
@@ -53,6 +54,8 @@ export class MinimalPdfView extends FileView {
   private pdfDocument: PDFDocumentProxy | null = null;
   private pendingLocation: Location | null = null;
   private location: Location | null = null;
+  private outline!: OutlinePanel;
+  private outlineButton!: HTMLElement;
   private addTextButton!: HTMLElement;
   private textStyle!: TextStyleControls;
   private editorMode: number = AnnotationEditorType.NONE;
@@ -94,6 +97,7 @@ export class MinimalPdfView extends FileView {
       imageResourcesPath: this.plugin.assetUrl("images/"),
     });
     this.linkService.setViewer(this.viewer);
+    this.outline = new OutlinePanel(this.contentEl, this.viewer);
 
     this.eventBus.on("pagesinit", () => {
       const loc = this.pendingLocation;
@@ -140,10 +144,12 @@ export class MinimalPdfView extends FileView {
         left: location.left,
         scale: this.viewer.currentScaleValue,
       };
+      this.outline.setViewPosition({ page: location.pageNumber, top: location.top });
     });
 
     this.addTextButton = this.addAction("type", "Add text", () => this.toggleTextMode());
     this.textStyle = new TextStyleControls((icon, title, callback) => this.addAction(icon, title, callback), this.eventBus);
+    this.outlineButton = this.addAction("list", "Table of contents", () => this.toggleOutline());
 
     this.registerDomEvent(this.scrollEl, "keydown", (evt: KeyboardEvent) => {
       if ((evt.target as HTMLElement).isContentEditable) return;
@@ -152,11 +158,21 @@ export class MinimalPdfView extends FileView {
         evt.preventDefault();
         this.toggleTextMode();
       }
+      if (evt.key === "o" && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+        evt.preventDefault();
+        this.toggleOutline();
+      }
       // Escape steps back: stop typing, then deselect (both done by pdf.js), then leave text mode.
       if (evt.key === "Escape" && this.isTextMode() && !this.scrollEl.querySelector(".selectedEditor")) {
         this.setTextMode(false);
       }
     });
+
+    // Keep the keys above working after a click in the outline.
+    this.registerDomEvent(this.outline.el, "click", () => this.scrollEl.focus({ preventScroll: true }));
+    for (const type of ["wheel", "pointerdown", "keydown"] as const) {
+      this.registerDomEvent(this.scrollEl, type, () => this.outline.releaseClicked(), { passive: true });
+    }
 
     // Ctrl/Cmd + wheel zooms around the cursor.
     this.registerDomEvent(
@@ -185,7 +201,11 @@ export class MinimalPdfView extends FileView {
   }
 
   onResize(): void {
-    // Re-apply fit modes like "page-width" for the new size.
+    this.refitZoom();
+  }
+
+  /** Re-applies fit modes like "page-width" for the new size. */
+  private refitZoom(): void {
     const value = this.viewer?.currentScaleValue;
     if (this.pdfDocument && value && isNaN(Number(value))) this.viewer.currentScaleValue = value;
   }
@@ -202,11 +222,13 @@ export class MinimalPdfView extends FileView {
   getState(): Record<string, unknown> {
     const state = super.getState();
     if (this.pdfDocument && this.location) state.location = this.location;
+    state.outlineOpen = this.outline?.isOpen ?? false;
     return state;
   }
 
   async setState(state: Record<string, unknown>, result: Parameters<FileView["setState"]>[1]): Promise<void> {
     if (state.location) this.pendingLocation = state.location as Location;
+    if (typeof state.outlineOpen === "boolean") this.setOutlineOpen(state.outlineOpen);
     await super.setState(state, result);
   }
 
@@ -222,6 +244,20 @@ export class MinimalPdfView extends FileView {
 
   toggleTextMode(): void {
     this.setTextMode(!this.isTextMode());
+  }
+
+  toggleOutline(): void {
+    this.setOutlineOpen(!this.outline.isOpen);
+    this.app.workspace.requestSaveLayout();
+  }
+
+  private setOutlineOpen(open: boolean): void {
+    if (open === this.outline.isOpen) return;
+    this.outline.setOpen(open);
+    this.outlineButton.toggleClass("is-active", open);
+    // Inline, to override the container's inline inset.
+    this.scrollEl.setCssStyles({ left: open ? "var(--minimal-pdf-outline-width)" : "0" });
+    this.refitZoom();
   }
 
   /** Commits the text box being typed in and writes all edits to the file. */
@@ -260,6 +296,7 @@ export class MinimalPdfView extends FileView {
       this.viewer.setDocument(doc);
       this.linkService.setDocument(doc);
       this.pdfDocument = doc;
+      this.outline.setDocument(doc);
       this.saver = new DocumentSaver(this.app.vault, file, doc);
     } catch (err) {
       if (this.loadingTask !== task) return;
@@ -272,6 +309,7 @@ export class MinimalPdfView extends FileView {
     const task = this.loadingTask;
     this.loadingTask = null;
     this.pdfDocument = null;
+    this.outline.setDocument(null);
     this.saver?.dispose();
     this.saver = null;
     this.uiManager = null;

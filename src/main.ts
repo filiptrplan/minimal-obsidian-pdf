@@ -25,6 +25,17 @@ export default class MinimalPdfPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "toggle-outline",
+      name: "Toggle table of contents",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(MinimalPdfView);
+        if (!view) return false;
+        if (!checking) view.toggleOutline();
+        return true;
+      },
+    });
+
     // registerExtensions() throws if .pdf is taken, so use the registry directly.
     const registry = this.app.viewRegistry;
     this.previousPdfViewType = registry.typeByExtension["pdf"];

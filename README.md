@@ -6,6 +6,8 @@ An Obsidian plugin that replaces the built-in PDF viewer with a minimal one
 - Add, edit and delete text boxes, with color and size controls
 - Toggle text mode with the **T** header button, the `t` key, or the
   "Toggle adding text boxes" command
+- Table of contents from the PDF's outline: toggle it with the list header
+  button, the `o` key, or the "Toggle table of contents" command
 - Edits are saved into the PDF file automatically in the background
 
 Desktop only.
